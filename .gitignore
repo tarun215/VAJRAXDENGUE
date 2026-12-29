@@ -15,6 +15,7 @@ env/
 backend/cache/
 data_cache/
 *.pkl
+!backend/precomputed/*.pkl
 
 # Streamlit local secrets
 .streamlit/secrets.toml

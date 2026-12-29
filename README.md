@@ -23,6 +23,7 @@ VAJRAXDENGUE/
 ├── backend/                               # Data & XGBoost modelling layer
 │   ├── __init__.py
 │   ├── data_pipeline.py                   # CSV loading, features, XGBoost train/forecast, risk scores, caching
+│   ├── precomputed/                       # Pre-trained XGBoost artifacts (SHA-256 verified against source CSV)
 │   └── cache/                             # Local .pkl model cache (git-ignored, auto-created)
 │
 ├── ka-dengue-rainfall-temperature-monthly-2017-2024.csv   # Source dataset (2017 – Aug 2024)
@@ -58,7 +59,7 @@ python -m streamlit run app.py --server.port 8501
 
 Open **http://localhost:8501** in your browser.
 
-> First run trains the XGBoost models (point forecast + P10/P90 quantile models) and takes ~15–20 seconds, then caches artifacts in `backend/cache/`. Later runs load from cache in ~1 second.
+> By default, artifacts load instantly (<0.1s) from `backend/precomputed/` (or `backend/cache/`). If the source CSV changes (verified by SHA-256), it automatically trains XGBoost fresh. Click **Re-train XGBoost from dataset** in the sidebar (or run `python backend/data_pipeline.py`) to train all 4 XGBoost models live from scratch (~5–8s).
 
 ### Verify the backend pipeline directly
 ```bash
@@ -121,11 +122,21 @@ The repository's monthly records stop in **August 2024**. Therefore **2025 has n
 - District-month MAE: **31.95**, RMSE: **139.32**, R²: **0.3895**
 - High-burden classification (threshold = train P75, 21 cases): F1 **0.702**, accuracy **0.771**
 - 2025 statewide monthly XGBoost predictions sum to **8,177** cases (peak **985** in Dec 2025).
-- Exact package versions are pinned in `requirements.txt` and `n_jobs`/`OMP_NUM_THREADS` are fixed so laptop and cloud deployments produce identical numbers.
+- Exact package versions are pinned in `requirements.txt`, and `n_jobs`/`OMP_NUM_THREADS` are fixed to avoid CPU oversubscription. Note: XGBoost tree splits are sensitive to CPU SIMD floating-point rounding, so live retraining on a different OS/CPU architecture (e.g., Linux cloud vs Windows laptop) can differ slightly in split tie-breaks; all values remain 100% XGBoost predictions trained only on the repository CSV.
 
 ---
 
 ## Live deployment
 
-- **Streamlit Community Cloud:** `https://vajraxdengue.streamlit.app` (deployed from `main`, main file `frontend/app.py`; auto-redeploys on every push to `main`).
-- Because `requirements.txt` pins exact versions and XGBoost uses a fixed small thread count on CPU, the cloud instance trains all 4 XGBoost models in seconds without OpenMP oversubscription.
+- **Live public app (Streamlit Community Cloud):** **https://vajraxdengue.streamlit.app**
+  - Free, public (no viewer login required), hosted on Streamlit Community Cloud.
+  - Deployed from `main` with main file `frontend/app.py`; auto-redeploys when `main` is updated (or via **Manage app → Reboot**).
+  - App settings → Sharing: *"This app is public and searchable."*
+- **Instant cold starts via pre-trained XGBoost bundles:**
+  - `backend/precomputed/artifacts_zero.pkl` and `artifacts_nonzero.pkl` contain the exact output of `build_artifacts(force=True)` for the two sidebar modes, plus the source CSV's SHA-256.
+  - On startup the app loads these in ~0.07s instead of training XGBoost on every cold container boot — keeping CPU usage near zero and avoiding free-tier CPU throttling.
+  - Integrity guard: if `ka-dengue-rainfall-temperature-monthly-2017-2024.csv` is modified (SHA-256 mismatch) or missing, the app **automatically trains XGBoost from the CSV**. Clicking **Re-train XGBoost from dataset** in the sidebar also forces live XGBoost training at any time.
+- **Redeploying on your own free Streamlit Cloud account:**
+  1. Fork this repo on GitHub (keep it Public).
+  2. Go to https://share.streamlit.io/ → **Create app** → pick your fork, branch `main`, main file `frontend/app.py`.
+  3. Choose a free subdomain (e.g. `your-name.streamlit.app`) and click **Deploy**.

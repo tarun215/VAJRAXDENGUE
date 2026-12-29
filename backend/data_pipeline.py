@@ -42,6 +42,7 @@ SOURCE_CSV = REPO_DIR / "ka-dengue-rainfall-temperature-monthly-2017-2024.csv"
 GEOJSON_PATH = DATA_DIR / "karnataka_districts.geojson"
 CENTROIDS_PATH = DATA_DIR / "district_centroids.json"
 CACHE_DIR = Path(os.environ.get("DENGUE_CACHE_DIR", BACKEND_DIR / "cache"))
+PRECOMPUTED_DIR = BACKEND_DIR / "precomputed"
 
 TARGET_YEAR = 2025
 LAST_OBSERVED_MONTH = pd.Timestamp("2024-08-01")
@@ -346,16 +347,45 @@ def _load_geo_assets() -> dict:
     return {"geojson": geojson, "label_meta": label_meta}
 
 
+def _source_csv_sha256() -> str:
+    return hashlib.sha256(SOURCE_CSV.read_bytes()).hexdigest()
+
+
 def build_artifacts(fill_missing_zero: bool = True, force: bool = False) -> dict:
-    """Train XGBoost models and compute all dashboard tables (cached to disk)."""
+    """Train XGBoost models and compute all dashboard tables.
+
+    Order of resolution when ``force=False``:
+    1. Local disk cache (keyed by source CSV SHA-256).
+    2. Bundled pre-trained XGBoost artifacts in ``backend/precomputed/`` (only if
+       their embedded source CSV SHA-256 matches the current CSV byte-for-byte).
+    3. Fresh XGBoost training on the repository CSV.
+    ``force=True`` always trains XGBoost from scratch on the CSV.
+    """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     stat = SOURCE_CSV.stat()
-    tag_raw = f"{stat.st_size}:{stat.st_mtime_ns}:v5:{fill_missing_zero}"
+    csv_sha = _source_csv_sha256()
+    tag_raw = f"{stat.st_size}:{csv_sha}:v6:{fill_missing_zero}"
     tag = hashlib.md5(tag_raw.encode()).hexdigest()[:12]
     cache_path = CACHE_DIR / f"artifacts_{tag}.pkl"
 
-    if cache_path.exists() and not force:
-        return pd.read_pickle(cache_path)
+    if not force:
+        if cache_path.exists():
+            try:
+                cached = pd.read_pickle(cache_path)
+                if cached.get("dataset_sha256") == csv_sha and cached.get("fill_missing_zero") == fill_missing_zero:
+                    return cached
+            except Exception:
+                pass
+
+        pre_name = "artifacts_zero.pkl" if fill_missing_zero else "artifacts_nonzero.pkl"
+        pre_path = PRECOMPUTED_DIR / pre_name
+        if pre_path.exists():
+            try:
+                pre = pd.read_pickle(pre_path)
+                if pre.get("dataset_sha256") == csv_sha and pre.get("fill_missing_zero") == fill_missing_zero:
+                    return pre
+            except Exception:
+                pass
 
     obs, full = load_observed_monthly()
     m = _engineer_features(full, fill_missing_zero=fill_missing_zero)
@@ -635,6 +665,7 @@ def build_artifacts(fill_missing_zero: bool = True, force: bool = False) -> dict
         "feature_importance": feat_imp,
         "per_district_metrics": per_district_df,
         "params": XGB_PARAMS,
+        "dataset_sha256": csv_sha,
         "features": FEATURE_COLS,
         "geojson": geo_assets["geojson"],
         "label_meta": geo_assets["label_meta"],
