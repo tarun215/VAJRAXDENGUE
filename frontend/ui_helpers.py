@@ -210,13 +210,6 @@ def resolve_period(
             TMin=("TMin_Val", "mean"),
             Rows=("Date", "count"),
         )
-        # Observed actual cases for the selected months (summed from the attached daily CSV)
-        if not obs_sub.empty:
-            obs_grp = obs_sub.groupby("District")["Dengue_Cases"].sum()
-            g["Actual_Cases"] = obs_grp.reindex(g.index)
-        else:
-            g["Actual_Cases"] = np.nan
-
         g["Rain_Avg_MM"] = unified.groupby("District")["Rain_Val"].mean()
         g["Risk_Score"] = compute_risk_scores(
             g["Cases"], g["Rainfall"], g["TMax"], n_period_months, case_cap
@@ -224,7 +217,7 @@ def resolve_period(
         g["Risk"] = g["Risk_Score"].map(risk_label)
     else:
         g = pd.DataFrame(
-            columns=["Cases", "Rainfall", "TMax", "TMin", "Rows", "Actual_Cases", "Rain_Avg_MM", "Risk_Score", "Risk"]
+            columns=["Cases", "Rainfall", "TMax", "TMin", "Rows", "Rain_Avg_MM", "Risk_Score", "Risk"]
         )
 
     has_forecast = len(covered_fc_dates) > 0
@@ -247,7 +240,6 @@ def resolve_period(
     low_n = int((g["Risk"] == "Low").sum()) if not g.empty else 0
 
     total_cases = float(g["Cases"].sum()) if not g.empty else 0.0
-    total_actual = float(g["Actual_Cases"].sum()) if (not g.empty and g["Actual_Cases"].notna().any()) else np.nan
     avg_rain = float(unified["Rain_Val"].mean()) if not unified.empty else 0.0
     avg_tmax = float(unified["TMax_Val"].mean()) if not unified.empty else 0.0
 
@@ -255,7 +247,6 @@ def resolve_period(
         "district_df": g.sort_values("Cases", ascending=False) if not g.empty else g,
         "unified": unified,
         "total_cases": total_cases,
-        "total_actual": total_actual,
         "avg_rain": avg_rain,
         "avg_tmax": avg_tmax,
         "high_count": high_n,
@@ -436,7 +427,6 @@ def make_map_figure(
             m_hover.append(
                 f"<b>{title_name(d)}</b><br>"
                 f"{'XGBoost predicted' if res['is_pure_forecast'] else 'Cases'}: {fmt_int(row['Cases'])}"
-                + (f"<br>Actual cases (obs months): {fmt_int(row['Actual_Cases'])}" if res["has_forecast"] and pd.notna(row["Actual_Cases"]) else "")
                 + f"<br>Rainfall: {row['Rainfall']:,.0f} mm"
                 + f"<br>Risk score: {int(row['Risk_Score'])} · {row['Risk']}"
             )
