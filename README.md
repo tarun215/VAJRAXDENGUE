@@ -117,7 +117,15 @@ The repository's monthly records stop in **August 2024**. Therefore **2025 has n
 - Mean max temperature: **33.72°C**
 - 2023 vs 2022: cases **+40.1%**, rainfall **−44.1%**, max temp **+0.54°C**
 
-**XGBoost model (chronological test Mar 2023 – Aug 2024, `fill_missing_zero=True`)**
-- District-month MAE: **32.02**, RMSE: **137.85**, R²: **0.4023**
-- High-burden classification (threshold = train P75, 21 cases): F1 **0.699**, accuracy **0.765**
-- 2025 statewide monthly XGBoost predictions sum to **7,996** cases (peak **952** in Dec 2025).
+**XGBoost model (chronological test Mar 2023 – Aug 2024, `fill_missing_zero=True`, `n_jobs=2`, `device="cpu"`)**
+- District-month MAE: **31.95**, RMSE: **139.32**, R²: **0.3895**
+- High-burden classification (threshold = train P75, 21 cases): F1 **0.702**, accuracy **0.771**
+- 2025 statewide monthly XGBoost predictions sum to **8,177** cases (peak **985** in Dec 2025).
+- Exact package versions are pinned in `requirements.txt` and `n_jobs`/`OMP_NUM_THREADS` are fixed so laptop and cloud deployments produce identical numbers.
+
+---
+
+## Live deployment
+
+- **Streamlit Community Cloud:** `https://vajraxdengue.streamlit.app` (deployed from `main`, main file `frontend/app.py`; auto-redeploys on every push to `main`).
+- Because `requirements.txt` pins exact versions and XGBoost uses a fixed small thread count on CPU, the cloud instance trains all 4 XGBoost models in seconds without OpenMP oversubscription.

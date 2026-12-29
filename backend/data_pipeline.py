@@ -16,6 +16,10 @@ import json
 import os
 from pathlib import Path
 
+# Cap OpenMP threads so containers with small CPU quotas never oversubscribe the host CPU,
+# and so multi-threaded histogram reduction order stays identical across machines.
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+
 import numpy as np
 import pandas as pd
 from sklearn.metrics import (
@@ -75,7 +79,8 @@ XGB_PARAMS = dict(
     reg_alpha=0.1,
     reg_lambda=5,
     random_state=42,
-    n_jobs=-1,
+    n_jobs=2,
+    device="cpu",
 )
 
 FEATURE_LABELS = {
@@ -345,7 +350,7 @@ def build_artifacts(fill_missing_zero: bool = True, force: bool = False) -> dict
     """Train XGBoost models and compute all dashboard tables (cached to disk)."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     stat = SOURCE_CSV.stat()
-    tag_raw = f"{stat.st_size}:{stat.st_mtime_ns}:v4:{fill_missing_zero}"
+    tag_raw = f"{stat.st_size}:{stat.st_mtime_ns}:v5:{fill_missing_zero}"
     tag = hashlib.md5(tag_raw.encode()).hexdigest()[:12]
     cache_path = CACHE_DIR / f"artifacts_{tag}.pkl"
 
