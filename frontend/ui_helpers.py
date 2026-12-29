@@ -165,7 +165,6 @@ def resolve_period(
 
     obs = art["obs"]
     fc = art["forecast"]
-    tp = art["timeline_pred"]
     case_cap = art["case_cap"]
 
     obs_dates_available = set(obs["Date"].unique())
@@ -178,7 +177,6 @@ def resolve_period(
 
     obs_sub = obs[obs["Date"].isin(covered_obs_dates)].copy() if covered_obs_dates else pd.DataFrame()
     fc_sub = fc[fc["Date"].isin(covered_fc_dates)].copy() if covered_fc_dates else pd.DataFrame()
-    pred_sub = tp[tp["Date"].isin(covered_dates)] if covered_dates else pd.DataFrame()
 
     # Assemble unified district-month records
     parts = []
@@ -212,27 +210,12 @@ def resolve_period(
             TMin=("TMin_Val", "mean"),
             Rows=("Date", "count"),
         )
-        # XGBoost predictions for the exact same period & districts
-        if not pred_sub.empty:
-            p_grp = pred_sub.groupby("District")["Predicted_Cases"].sum()
-            f_grp = fc_sub.groupby("District")["Predicted_Cases"].sum() if not fc_sub.empty else pd.Series(dtype=float)
-            combined_pred = {}
-            for d in g.index:
-                # For observed dates in this period, take model timeline predictions;
-                # for forecast dates take XGBoost forecast predictions.
-                val = 0.0
-                found = False
-                if d in p_grp.index:
-                    val += float(p_grp.loc[d])
-                    found = True
-                if d in f_grp.index:
-                    # Avoid double counting: timeline_pred ends Aug 2024 and forecast starts Sep 2024
-                    val += float(f_grp.loc[d])
-                    found = True
-                combined_pred[d] = val if found else np.nan
-            g["XGB_Pred"] = pd.Series(combined_pred)
+        # Observed actual cases for the selected months (summed from the attached daily CSV)
+        if not obs_sub.empty:
+            obs_grp = obs_sub.groupby("District")["Dengue_Cases"].sum()
+            g["Actual_Cases"] = obs_grp.reindex(g.index)
         else:
-            g["XGB_Pred"] = np.nan
+            g["Actual_Cases"] = np.nan
 
         g["Rain_Avg_MM"] = unified.groupby("District")["Rain_Val"].mean()
         g["Risk_Score"] = compute_risk_scores(
@@ -241,7 +224,7 @@ def resolve_period(
         g["Risk"] = g["Risk_Score"].map(risk_label)
     else:
         g = pd.DataFrame(
-            columns=["Cases", "Rainfall", "TMax", "TMin", "Rows", "XGB_Pred", "Rain_Avg_MM", "Risk_Score", "Risk"]
+            columns=["Cases", "Rainfall", "TMax", "TMin", "Rows", "Actual_Cases", "Rain_Avg_MM", "Risk_Score", "Risk"]
         )
 
     has_forecast = len(covered_fc_dates) > 0
@@ -264,7 +247,7 @@ def resolve_period(
     low_n = int((g["Risk"] == "Low").sum()) if not g.empty else 0
 
     total_cases = float(g["Cases"].sum()) if not g.empty else 0.0
-    total_pred = float(g["XGB_Pred"].sum()) if (not g.empty and g["XGB_Pred"].notna().any()) else np.nan
+    total_actual = float(g["Actual_Cases"].sum()) if (not g.empty and g["Actual_Cases"].notna().any()) else np.nan
     avg_rain = float(unified["Rain_Val"].mean()) if not unified.empty else 0.0
     avg_tmax = float(unified["TMax_Val"].mean()) if not unified.empty else 0.0
 
@@ -272,7 +255,7 @@ def resolve_period(
         "district_df": g.sort_values("Cases", ascending=False) if not g.empty else g,
         "unified": unified,
         "total_cases": total_cases,
-        "total_pred": total_pred,
+        "total_actual": total_actual,
         "avg_rain": avg_rain,
         "avg_tmax": avg_tmax,
         "high_count": high_n,
@@ -453,7 +436,7 @@ def make_map_figure(
             m_hover.append(
                 f"<b>{title_name(d)}</b><br>"
                 f"{'XGBoost predicted' if res['is_pure_forecast'] else 'Cases'}: {fmt_int(row['Cases'])}"
-                + (f"<br>XGBoost pred (same months): {fmt_int(row['XGB_Pred'])}" if not res["is_pure_forecast"] and pd.notna(row["XGB_Pred"]) else "")
+                + (f"<br>Actual cases (obs months): {fmt_int(row['Actual_Cases'])}" if res["has_forecast"] and pd.notna(row["Actual_Cases"]) else "")
                 + f"<br>Rainfall: {row['Rainfall']:,.0f} mm"
                 + f"<br>Risk score: {int(row['Risk_Score'])} · {row['Risk']}"
             )

@@ -375,7 +375,6 @@ art = load_artifacts_cached(st.session_state["fill_zero"], st.session_state["ret
 
 obs = art["obs"]
 fc = art["forecast"]
-tp = art["timeline_pred"]
 districts = art["districts"]
 last_obs_date = art["last_observed_date"]
 test_start = art["test_start"]
@@ -704,7 +703,7 @@ with tab_overview:
                 with hd1:
                     st.markdown(
                         f'<div class="card-title">Picked district · {html.escape(DS_CODE_TO_LABEL[picked_code])}</div>'
-                        f'<div class="card-sub">Monthly profile for {html.escape(res["label"])} · bars = actual or XGB period cases · dashed line = XGBoost predicted</div>',
+                        f'<div class="card-sub">Monthly profile for {html.escape(res["label"])} · bars = Actual cases (observed months) and XGBoost predicted (forecast months)</div>',
                         unsafe_allow_html=True,
                     )
                 with hd2:
@@ -715,38 +714,23 @@ with tab_overview:
                         use_container_width=True,
                     )
                 u_d = res["unified"][res["unified"]["District"] == picked_code].sort_values("Date")
-                tp_by_date = tp[tp["District"] == picked_code].groupby("Date")["Predicted_Cases"].sum()
-                fc_by_date = fc[fc["District"] == picked_code].groupby("Date")["Predicted_Cases"].sum()
-                x_dates, bar_y, bar_col, line_y = [], [], [], []
-                for ts, grp in u_d.groupby("Date"):
-                    x_dates.append(ts)
-                    bar_y.append(float(grp["Cases_Val"].sum()))
-                    is_f = bool(grp["Is_Forecast"].iloc[0])
-                    bar_col.append("#14b8a6" if is_f else "#64748b")
-                    if ts > last_obs_date and ts in fc_by_date.index:
-                        line_y.append(float(fc_by_date.loc[ts]))
-                    elif ts in tp_by_date.index:
-                        line_y.append(float(tp_by_date.loc[ts]))
-                    else:
-                        line_y.append(None)
                 fig_pick = go.Figure()
-                fig_pick.add_trace(
-                    go.Bar(
-                        x=x_dates, y=bar_y, name="Cases (bar)",
-                        marker=dict(color=bar_col), opacity=0.85,
-                        hovertemplate="%{x|%b %Y}: %{y:,.0f} cases<extra></extra>",
-                    )
-                )
-                fig_pick.add_trace(
-                    go.Scatter(
-                        x=x_dates, y=line_y, mode="lines+markers",
-                        name="XGBoost predicted (same months)",
-                        line=dict(color="#0f172a", width=2, dash="dash"),
-                        marker=dict(size=6),
-                        hovertemplate="XGB predicted: %{y:,.1f}<extra></extra>",
-                    )
-                )
+                for is_f, bar_name, bar_color in (
+                    (False, "Actual cases", "#64748b"),
+                    (True, "XGBoost predicted", "#14b8a6"),
+                ):
+                    sub_b = u_d[u_d["Is_Forecast"] == is_f]
+                    if not sub_b.empty:
+                        bx = sub_b.groupby("Date")["Cases_Val"].sum().sort_index()
+                        fig_pick.add_trace(
+                            go.Bar(
+                                x=bx.index, y=bx.values, name=bar_name,
+                                marker=dict(color=bar_color), opacity=0.88,
+                                hovertemplate=f"{bar_name} (%{{x|%b %Y}}): %{{y:,.0f}}<extra></extra>",
+                            )
+                        )
                 fig_pick.update_layout(
+                    barmode="stack",
                     height=255,
                     margin=dict(l=10, r=10, t=40, b=10),
                     paper_bgcolor="rgba(0,0,0,0)",
@@ -824,8 +808,8 @@ with tab_overview:
                               <div style="font-size:18px;font-weight:800;color:#0f172a;">{fmt_int(pr['Cases'])}</div>
                             </div>
                             <div style="background:#ffffff;border-radius:8px;padding:7px 9px;border:1px solid #eef2f1;">
-                              <div style="font-size:10px;color:#64748b;font-weight:600;">XGB pred (same months)</div>
-                              <div style="font-size:18px;font-weight:800;color:#0f766e;">{fmt_int(pr['XGB_Pred'])}</div>
+                              <div style="font-size:10px;color:#64748b;font-weight:600;">Actual cases</div>
+                              <div style="font-size:18px;font-weight:800;color:#0f766e;">{fmt_int(pr['Actual_Cases']) if pd.notna(pr['Actual_Cases']) else 'N/A'}</div>
                             </div>
                             <div style="background:#ffffff;border-radius:8px;padding:7px 9px;border:1px solid #eef2f1;">
                               <div style="font-size:10px;color:#64748b;font-weight:600;">Rainfall (total)</div>
@@ -1201,9 +1185,9 @@ with tab_overview:
     with st.container(border=True):
         st.markdown('<div class="card-title">District detail</div>', unsafe_allow_html=True)
         sub_note = (
-            f"{html.escape(res['label'])} · cases and rainfall are period totals; max temp is the period average"
+            f"{html.escape(res['label'])} · cases and rainfall are period totals; Actual cases are observed cases only; max temp is the period average"
             if not res["is_pure_forecast"]
-            else f"{html.escape(res['label'])} · cases are XGBoost predicted totals; rainfall and max temp are historical monthly climatology from the dataset"
+            else f"{html.escape(res['label'])} · cases are XGBoost predicted totals (no observed actuals exist for this period, shown as N/A); rainfall and max temp are historical monthly climatology"
         )
         st.markdown(f'<div class="card-sub">{sub_note}</div>', unsafe_allow_html=True)
 
@@ -1213,7 +1197,7 @@ with tab_overview:
         with t2:
             sort_by = st.selectbox(
                 "Sort table by",
-                ["Cases", "XGBoost predicted", "Risk score", "Rainfall", "District name"],
+                ["Cases", "Actual cases", "Risk score", "Rainfall", "District name"],
                 key="ov_dtable_sort",
             )
         with t3:
@@ -1225,7 +1209,7 @@ with tab_overview:
             g_out = g.reset_index()
             g_out["District_Name"] = g_out["District"].map(title_name)
         else:
-            g_out = pd.DataFrame(columns=["District", "District_Name", "Cases", "XGB_Pred", "Rainfall", "TMax", "Risk_Score", "Risk"])
+            g_out = pd.DataFrame(columns=["District", "District_Name", "Cases", "Actual_Cases", "Rainfall", "TMax", "Risk_Score", "Risk"])
 
         n_with_data = len(g_out)
         if q.strip():
@@ -1233,20 +1217,20 @@ with tab_overview:
 
         sort_map = {
             "Cases": ("Cases", False),
-            "XGBoost predicted": ("XGB_Pred", False),
+            "Actual cases": ("Actual_Cases", False),
             "Risk score": ("Risk_Score", False),
             "Rainfall": ("Rainfall", False),
             "District name": ("District_Name", True),
         }
         s_col, s_asc = sort_map[sort_by]
-        g_out = g_out.sort_values(s_col, ascending=s_asc)
+        g_out = g_out.sort_values(s_col, ascending=s_asc, na_position="last")
 
         # CSV download for displayed table
-        csv_df = g_out[["District_Name", "Cases", "XGB_Pred", "Rainfall", "TMax", "Risk_Score", "Risk"]].rename(
+        csv_df = g_out[["District_Name", "Cases", "Actual_Cases", "Rainfall", "TMax", "Risk_Score", "Risk"]].rename(
             columns={
                 "District_Name": "District",
-                "Cases": "Predicted_Cases_XGB" if res["is_pure_forecast"] else "Observed_Cases",
-                "XGB_Pred": "XGBoost_Predicted_Same_Period",
+                "Cases": "Predicted_Cases_XGB" if res["is_pure_forecast"] else "Period_Cases",
+                "Actual_Cases": "Actual_Cases",
                 "Rainfall": "Rainfall_mm_Total",
                 "TMax": "Max_Temp_C_Avg",
             }
@@ -1269,7 +1253,7 @@ with tab_overview:
 
         rows_html = ""
         for _, r in g_out.iterrows():
-            pred_txt = fmt_int(r["XGB_Pred"])
+            actual_txt = fmt_int(r["Actual_Cases"]) if pd.notna(r["Actual_Cases"]) else "N/A"
             is_picked_row = picked_code is not None and r["District"] == picked_code
             tr_attr = ' class="picked-row"' if is_picked_row else ""
             badge = ' <span style="font-size:10px;color:#0f766e;font-weight:700;">(picked)</span>' if is_picked_row else ""
@@ -1277,7 +1261,7 @@ with tab_overview:
             <tr{tr_attr}>
               <td style="font-weight:600;">{html.escape(r['District_Name'])}{badge}</td>
               <td style="font-weight:700;">{fmt_int(r['Cases'])}</td>
-              <td style="color:#0f766e;font-weight:600;">{pred_txt}</td>
+              <td style="font-weight:700;">{actual_txt}</td>
               <td>{r['Rainfall']:,.0f}</td>
               <td>{r['TMax']:.1f}</td>
               <td>
@@ -1301,7 +1285,7 @@ with tab_overview:
               <tr>
                 <th>District</th>
                 <th>{cases_col_label}</th>
-                <th>XGBoost (same months)</th>
+                <th>Actual cases</th>
                 <th>Rainfall (mm, total)</th>
                 <th>Max temp (°C avg)</th>
                 <th>Risk score</th>
@@ -1314,10 +1298,10 @@ with tab_overview:
         """
         st.markdown(table_html, unsafe_allow_html=True)
         st.caption(
-            f"Observed cases are monthly sums of `daily.positive.total` from `{art['source_file']}`. "
-            "“XGBoost (same months)” shows XGBoost predictions for the exact same months (test CSV predictions on Mar 2023 – Aug 2024, "
-            "train fit on earlier months, forecast CSV on 2025 months). Districts without original monthly records are omitted from "
-            "observed period totals (shown in count above). Max temperature is the monthly weather-table average."
+            f"Actual cases are monthly sums of `daily.positive.total` from `{art['source_file']}` for the observed months in the selected period. "
+            f"Observed records end in {last_obs_date.strftime('%B %Y')}; periods with no observed months (such as 2025) show N/A under Actual cases, "
+            "and their case totals are XGBoost predictions. Districts without original monthly records are omitted from observed period totals "
+            "(shown in count above). Max temperature is the monthly weather-table average."
         )
 
 
