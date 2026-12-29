@@ -11,6 +11,7 @@ Or double-click run_dashboard.bat at the repository root.
 from __future__ import annotations
 
 import html
+import importlib
 import sys
 from pathlib import Path
 
@@ -18,11 +19,22 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+FRONTEND_DIR = Path(__file__).resolve().parent
+if str(FRONTEND_DIR) not in sys.path:
+    sys.path.insert(0, str(FRONTEND_DIR))
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+
+import backend.data_pipeline as _data_pipeline
+import ui_helpers as _ui_helpers
+
+# Streamlit Cloud soft-updates re-execute app.py inside the existing Python process.
+# Reload local modules explicitly so backend and UI code never mix across commits.
+importlib.reload(_data_pipeline)
+importlib.reload(_ui_helpers)
 
 from backend.data_pipeline import (
     MONTH_FULL_NAMES,
