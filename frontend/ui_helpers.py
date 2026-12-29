@@ -794,12 +794,15 @@ def make_actual_vs_pred_figure(
     last_obs = art["last_observed_date"]
     test_start = art["test_start"]
 
+    tr_csv = art["test_results"]
     if district and district != "ALL":
         o = obs[obs["District"] == district].groupby("Date")["Dengue_Cases"].sum()
+        o_test_csv = tr_csv[tr_csv["District"] == district].groupby("Date")["Actual_Cases"].sum().sort_index()
         p = tp[tp["District"] == district].groupby("Date")["Predicted_Cases"].sum()
         f = fc[fc["District"] == district].groupby("Date")[["Predicted_Cases", "Lower_Bound", "Upper_Bound"]].sum()
     else:
         o = obs.groupby("Date")["Dengue_Cases"].sum()
+        o_test_csv = tr_csv.groupby("Date")["Actual_Cases"].sum().sort_index()
         p = tp.groupby("Date")["Predicted_Cases"].sum()
         f = fc.groupby("Date")[["Predicted_Cases", "Lower_Bound", "Upper_Bound"]].sum()
 
@@ -826,9 +829,10 @@ def make_actual_vs_pred_figure(
                 hoverinfo="skip",
             )
         )
+        o_all = pd.concat([o[o.index < test_start], o_test_csv]).sort_index()
         fig.add_trace(
             go.Scatter(
-                x=o.index, y=o.values, mode="lines+markers", name="Actual cases (observed)",
+                x=o_all.index, y=o_all.values, mode="lines+markers", name="Actual cases (observed / test CSV)",
                 line=dict(color=NAVY, width=2.4), marker=dict(size=4),
             )
         )
@@ -853,9 +857,9 @@ def make_actual_vs_pred_figure(
         )
         fig.update_xaxes(range=[x0, x1])
     else:
-        # Test window (optionally extended into forecast)
+        # Test window (optionally extended into forecast) - Actual & Predicted both from test CSV
         p_test = p[(p.index >= test_start) & (p.index <= last_obs)]
-        o_test = o[(o.index >= test_start) & (o.index <= last_obs)]
+        o_test = o_test_csv[(o_test_csv.index >= test_start) & (o_test_csv.index <= last_obs)]
 
         x_start = test_start - pd.DateOffset(days=15)
         x_end = last_obs + pd.DateOffset(days=15)
@@ -893,9 +897,9 @@ def make_actual_vs_pred_figure(
                 )
             )
             # Bridge from Aug 2024 for visual continuity
-            if last_obs in o.index:
+            if last_obs in o_test.index:
                 f_x_conn = [last_obs] + f_x
-                f_y_conn = [float(o.loc[last_obs])] + f_y
+                f_y_conn = [float(o_test.loc[last_obs])] + f_y
             else:
                 f_x_conn, f_y_conn = f_x, f_y
             fig.add_trace(

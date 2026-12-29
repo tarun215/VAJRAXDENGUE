@@ -1,9 +1,23 @@
 """
 Data preparation and XGBoost modelling for the Karnataka Dengue Dashboard.
 
-All case counts, rainfall, temperatures, model predictions and risk scores come
-strictly from the repository dataset:
-    ka-dengue-rainfall-temperature-monthly-2017-2024.csv
+Observed dengue case counts (and district risk levels derived from them) come strictly
+from the attached daily dataset (copied byte-for-byte from C:\\cs174):
+    ka-dengue-rainfall-merged-sorted-2017-2024.csv
+Monthly district cases = sum of `daily.positive.total` over all daily records in that
+district-month (2,714 district-months; 2023 total = 15,388).
+
+Weather covariates only (never case values) are taken from the monthly weather tables
+because the attached daily CSV has no temperature columns and partial rainfall coverage
+(e.g. 90 of 92 months missing rainfall in Bagalkote and Chamarajanagara):
+    - Rainfall (MM): ka-dengue-rainfall-monthly-2017-2024.csv
+    - Min_Temp / Max_Temp: ka-dengue-rainfall-temperature-monthly-2017-2024.csv
+
+Held-out test Actual vs Predicted and 2025 forecasts come verbatim from the attached CSVs
+(copied byte-for-byte from C:\\cs174 into the repository root):
+    XGBoost_Test_Predictions.csv
+    Karnataka_Dengue_2025_XGBoost_Forecast.csv
+    Karnataka_Dengue_2025_Statewide_Summary.csv
 
 Only XGBoost models (gradient-boosted trees) are used for predictions.
 GeoJSON polygons are used purely as static cartographic outlines on the map.
@@ -38,11 +52,16 @@ BACKEND_DIR = Path(__file__).resolve().parent
 REPO_DIR = BACKEND_DIR.parent
 FRONTEND_DIR = REPO_DIR / "frontend"
 DATA_DIR = FRONTEND_DIR / "data"
-SOURCE_CSV = REPO_DIR / "ka-dengue-rainfall-temperature-monthly-2017-2024.csv"
+SOURCE_CSV = REPO_DIR / "ka-dengue-rainfall-merged-sorted-2017-2024.csv"
+RAINFALL_MONTHLY_CSV = REPO_DIR / "ka-dengue-rainfall-monthly-2017-2024.csv"
+TEMP_MONTHLY_CSV = REPO_DIR / "ka-dengue-rainfall-temperature-monthly-2017-2024.csv"
 GEOJSON_PATH = DATA_DIR / "karnataka_districts.geojson"
 CENTROIDS_PATH = DATA_DIR / "district_centroids.json"
 CACHE_DIR = Path(os.environ.get("DENGUE_CACHE_DIR", BACKEND_DIR / "cache"))
 PRECOMPUTED_DIR = BACKEND_DIR / "precomputed"
+TEST_PRED_CSV = REPO_DIR / "XGBoost_Test_Predictions.csv"
+FORECAST_2025_CSV = REPO_DIR / "Karnataka_Dengue_2025_XGBoost_Forecast.csv"
+STATEWIDE_2025_CSV = REPO_DIR / "Karnataka_Dengue_2025_Statewide_Summary.csv"
 
 TARGET_YEAR = 2025
 LAST_OBSERVED_MONTH = pd.Timestamp("2024-08-01")
@@ -213,30 +232,48 @@ def compute_risk_scores(
     return pd.Series(score, index=cases.index if hasattr(cases, "index") else None)
 
 
+def _month_start(series: pd.Series, utc: bool = False) -> pd.Series:
+    dt = pd.to_datetime(series, errors="coerce", utc=utc)
+    if utc:
+        dt = dt.dt.tz_localize(None)
+    return dt.dt.to_period("M").dt.to_timestamp()
+
+
 def load_observed_monthly() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return (observed district-months, complete model panel with flags)."""
-    df = pd.read_csv(SOURCE_CSV, low_memory=False)
+    """Return (observed district-months, complete model panel with flags).
+
+    Observed cases come exclusively from summing `daily.positive.total` in
+    `ka-dengue-rainfall-merged-sorted-2017-2024.csv` per district-month.
+    Only weather covariates (Rainfall, Min_Temp, Max_Temp) are joined from the
+    monthly weather files; no case column is read from those files.
+    """
+    case_cols = [
+        "daily.positive.total",
+        "daily.suspected",
+        "daily.tested",
+        "daily.deaths",
+        "daily.positive.igm",
+        "daily.positive.ns1",
+    ]
+    df = pd.read_csv(
+        SOURCE_CSV,
+        usecols=["metadata.recordDate", "location.admin2.name"] + case_cols,
+        low_memory=False,
+    )
     df.columns = df.columns.str.strip()
     df = df.rename(
         columns={
             "metadata.recordDate": "Date",
             "location.admin2.name": "District",
             "daily.positive.total": "Dengue_Cases",
-            "Rainfall (MM)": "Rainfall",
         }
     )
-    df["Date"] = (
-        pd.to_datetime(df["Date"], errors="coerce", utc=True)
-        .dt.tz_localize(None)
-        .dt.to_period("M")
-        .dt.to_timestamp()
-    )
+    df["Date"] = _month_start(df["Date"], utc=False)
     df["District"] = df["District"].astype(str).str.strip().str.upper()
 
     num_cols = [
-        "Dengue_Cases", "Rainfall", "Min_Temp", "Max_Temp",
-        "daily.suspected", "daily.tested", "daily.deaths",
-        "daily.positive.igm", "daily.positive.ns1",
+        "Dengue_Cases", "daily.suspected", "daily.tested",
+        "daily.deaths", "daily.positive.igm", "daily.positive.ns1",
     ]
     for col in num_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -244,21 +281,13 @@ def load_observed_monthly() -> tuple[pd.DataFrame, pd.DataFrame]:
     df = df.dropna(subset=["Date", "District", "Dengue_Cases"]).copy()
     df = df[df["Dengue_Cases"] >= 0]
 
+    # Sum all daily report records per district-month (multiple daily reports preserved)
     monthly = (
         df.groupby(["District", "Date"], as_index=False)
-        .agg(
-            {
-                "Dengue_Cases": "sum",
-                "Rainfall": "sum",
-                "Min_Temp": "mean",
-                "Max_Temp": "mean",
-                "daily.suspected": "sum",
-                "daily.tested": "sum",
-                "daily.deaths": "sum",
-                "daily.positive.igm": "sum",
-                "daily.positive.ns1": "sum",
-            }
-        )
+        .agg({c: "sum" for c in [
+            "Dengue_Cases", "daily.suspected", "daily.tested",
+            "daily.deaths", "daily.positive.igm", "daily.positive.ns1",
+        ]})
         .rename(
             columns={
                 "daily.suspected": "Suspected",
@@ -270,6 +299,30 @@ def load_observed_monthly() -> tuple[pd.DataFrame, pd.DataFrame]:
         )
         .sort_values(["District", "Date"])
         .reset_index(drop=True)
+    )
+
+    # Weather covariates only (no Dengue_Cases column read from these files)
+    rain_m = pd.read_csv(
+        RAINFALL_MONTHLY_CSV,
+        usecols=["metadata.recordDate", "location.admin2.name", "Rainfall (MM)"],
+    )
+    rain_m["Date"] = _month_start(rain_m["metadata.recordDate"], utc=True)
+    rain_m["District"] = rain_m["location.admin2.name"].astype(str).str.strip().str.upper()
+    rain_m["Rainfall"] = pd.to_numeric(rain_m["Rainfall (MM)"], errors="coerce")
+    rain_m = rain_m.groupby(["District", "Date"], as_index=False)["Rainfall"].mean()
+
+    temp_m = pd.read_csv(
+        TEMP_MONTHLY_CSV,
+        usecols=["metadata.recordDate", "location.admin2.name", "Min_Temp", "Max_Temp"],
+    )
+    temp_m["Date"] = _month_start(temp_m["metadata.recordDate"], utc=True)
+    temp_m["District"] = temp_m["location.admin2.name"].astype(str).str.strip().str.upper()
+    for c in ("Min_Temp", "Max_Temp"):
+        temp_m[c] = pd.to_numeric(temp_m[c], errors="coerce")
+    temp_m = temp_m.groupby(["District", "Date"], as_index=False)[["Min_Temp", "Max_Temp"]].mean()
+
+    monthly = monthly.merge(rain_m, on=["District", "Date"], how="left").merge(
+        temp_m, on=["District", "Date"], how="left"
     )
     monthly["Year"] = monthly["Date"].dt.year
     monthly["Month"] = monthly["Date"].dt.month
@@ -290,12 +343,20 @@ def load_observed_monthly() -> tuple[pd.DataFrame, pd.DataFrame]:
     full["No_Original_Record"] = full["Dengue_Cases"].isna().astype(int)
 
     weather_cols = ["Rainfall", "Min_Temp", "Max_Temp"]
-    full[weather_cols] = full.groupby("District")[weather_cols].transform(
-        lambda x: x.ffill().bfill()
-    )
+    full = full.sort_values(["District", "Date"]).reset_index(drop=True)
+    for col in weather_cols:
+        s = full.groupby("District")[col].ffill()
+        s = s.groupby(full["District"]).bfill()
+        s = s.fillna(s.groupby(full["District"]).transform("mean")).fillna(0.0)
+        full[col] = s
     full["Year"] = full["Date"].dt.year
     full["Month"] = full["Date"].dt.month
-    return monthly, full
+
+    # Observed table keeps exact summed cases and complete non-null weather covariates
+    obs = full[full["No_Original_Record"] == 0].drop(
+        columns=["No_Original_Record"]
+    ).sort_values(["District", "Date"]).reset_index(drop=True)
+    return obs, full
 
 
 def _engineer_features(full: pd.DataFrame, fill_missing_zero: bool) -> pd.DataFrame:
@@ -347,42 +408,221 @@ def _load_geo_assets() -> dict:
     return {"geojson": geojson, "label_meta": label_meta}
 
 
-def _source_csv_sha256() -> str:
-    return hashlib.sha256(SOURCE_CSV.read_bytes()).hexdigest()
+def _table_fingerprint(csv_path: Path, usecols: list[str] | None = None) -> str:
+    """Content hash of a parsed CSV table (invariant to CRLF/LF and mtime changes)."""
+    df = pd.read_csv(csv_path, usecols=usecols)
+    row_hashes = pd.util.hash_pandas_object(df, index=True).values.tobytes()
+    col_meta = ("|".join(map(str, df.columns)) + f"|{df.shape[0]}x{df.shape[1]}").encode("utf-8")
+    return hashlib.sha256(col_meta + b"||" + row_hashes).hexdigest()
 
 
-def build_artifacts(fill_missing_zero: bool = True, force: bool = False) -> dict:
+def _dataset_fingerprint(path: Path | None = None) -> str:
+    """Combined content hash of the source case dataset, weather covariates, and XGBoost CSVs."""
+    parts = [
+        _table_fingerprint(
+            path or SOURCE_CSV,
+            usecols=["metadata.recordDate", "location.admin2.name", "daily.positive.total"],
+        ),
+        _table_fingerprint(
+            RAINFALL_MONTHLY_CSV,
+            usecols=["metadata.recordDate", "location.admin2.name", "Rainfall (MM)"],
+        ),
+        _table_fingerprint(
+            TEMP_MONTHLY_CSV,
+            usecols=["metadata.recordDate", "location.admin2.name", "Min_Temp", "Max_Temp"],
+        ),
+    ]
+    for p in (TEST_PRED_CSV, FORECAST_2025_CSV, STATEWIDE_2025_CSV):
+        if p.exists():
+            parts.append(_table_fingerprint(p))
+    return hashlib.sha256("|".join(parts).encode("ascii")).hexdigest()
+
+
+def _apply_repo_xgboost_csvs(
+    forecast: pd.DataFrame,
+    train_results: pd.DataFrame,
+    case_cap: float,
+    threshold: float,
+) -> dict:
+    """Load held-out Actual vs XGBoost Predicted and 2025 forecasts from repo-root CSVs.
+
+    - Held-out test rows, test metrics, confusion matrix, and per-district test errors come
+      verbatim from XGBoost_Test_Predictions.csv (attached C:\\cs174 file; `Date` column).
+    - 2025 point forecasts come verbatim from Karnataka_Dengue_2025_XGBoost_Forecast.csv,
+      cross-checked month-by-month against Karnataka_Dengue_2025_Statewide_Summary.csv.
+      P10-P90 bounds are scaled proportionally around those point forecasts.
+    - Sep-Dec 2024 bridge rows in ``forecast`` remain from the live XGBoost recursive model.
+    """
+    t_csv = pd.read_csv(TEST_PRED_CSV)
+    date_col = "Target_Date" if "Target_Date" in t_csv.columns else "Date"
+    t_csv["Date"] = pd.to_datetime(t_csv[date_col], errors="coerce").dt.to_period("M").dt.to_timestamp()
+    t_csv["District"] = t_csv["District"].astype(str).str.strip().str.upper()
+    t_csv["Actual_Cases"] = pd.to_numeric(t_csv["Actual_Cases"], errors="coerce").astype(float)
+    t_csv["Predicted_Cases"] = pd.to_numeric(t_csv["Predicted_Cases"], errors="coerce").round().astype(int)
+
+    tr = pd.DataFrame(
+        {
+            "District": t_csv["District"],
+            "Date": t_csv["Date"],
+            "Year": t_csv["Date"].dt.year.astype(int),
+            "Month": t_csv["Date"].dt.month.astype(int),
+            "Actual_Cases": t_csv["Actual_Cases"],
+            "Predicted_Raw": t_csv["Predicted_Cases"].astype(float),
+            "Predicted_Cases": t_csv["Predicted_Cases"],
+            "Absolute_Error": (t_csv["Actual_Cases"] - t_csv["Predicted_Cases"]).abs(),
+            "Split": "Test (held-out)",
+        }
+    ).sort_values(["District", "Date"]).reset_index(drop=True)
+
+    a_vals = tr["Actual_Cases"].to_numpy()
+    p_vals = tr["Predicted_Cases"].to_numpy()
+    nz = a_vals > 0
+    mae = float(mean_absolute_error(a_vals, p_vals))
+    rmse = float(np.sqrt(mean_squared_error(a_vals, p_vals)))
+    r2 = float(r2_score(a_vals, p_vals))
+    mape = float(np.mean(np.abs((a_vals[nz] - p_vals[nz]) / a_vals[nz])) * 100)
+
+    st_test = (
+        tr.groupby("Date", as_index=False)[["Actual_Cases", "Predicted_Cases"]]
+        .sum()
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
+    st_mae = float(mean_absolute_error(st_test["Actual_Cases"], st_test["Predicted_Cases"]))
+    st_rmse = float(np.sqrt(mean_squared_error(st_test["Actual_Cases"], st_test["Predicted_Cases"])))
+    st_r2 = float(r2_score(st_test["Actual_Cases"], st_test["Predicted_Cases"]))
+
+    actual_cls = (a_vals >= threshold).astype(int)
+    pred_cls = (p_vals >= threshold).astype(int)
+    cm = confusion_matrix(actual_cls, pred_cls, labels=[0, 1])
+    cls_metrics = dict(
+        threshold=float(threshold),
+        accuracy=float(accuracy_score(actual_cls, pred_cls)),
+        precision=float(precision_score(actual_cls, pred_cls, zero_division=0)),
+        recall=float(recall_score(actual_cls, pred_cls, zero_division=0)),
+        f1=float(f1_score(actual_cls, pred_cls, zero_division=0)),
+        confusion_matrix=cm.tolist(),
+    )
+
+    per_district = []
+    for d, grp in tr.groupby("District"):
+        ga = grp["Actual_Cases"].to_numpy()
+        gp = grp["Predicted_Cases"].to_numpy()
+        d_r2 = r2_score(ga, gp) if len(ga) > 1 and grp["Actual_Cases"].nunique() > 1 else np.nan
+        per_district.append(
+            {
+                "District": d,
+                "District_Name": title_name(d),
+                "MAE": float(mean_absolute_error(ga, gp)),
+                "RMSE": float(np.sqrt(mean_squared_error(ga, gp))),
+                "R2": float(d_r2) if pd.notna(d_r2) else np.nan,
+                "Actual_Total": float(grp["Actual_Cases"].sum()),
+                "Predicted_Total": float(grp["Predicted_Cases"].sum()),
+            }
+        )
+    per_district_df = pd.DataFrame(per_district).sort_values("MAE").reset_index(drop=True)
+
+    f25_csv = pd.read_csv(FORECAST_2025_CSV)
+    f25_csv["Date"] = pd.to_datetime(f25_csv["Date"], errors="coerce").dt.to_period("M").dt.to_timestamp()
+    f25_csv["District"] = f25_csv["District"].astype(str).str.strip().str.upper()
+    f25_csv["Predicted_Cases"] = pd.to_numeric(f25_csv["Predicted_Cases"], errors="coerce").round().astype(int)
+
+    s25_csv = pd.read_csv(STATEWIDE_2025_CSV)
+    s25_csv["Date"] = pd.to_datetime(s25_csv["Date"], errors="coerce").dt.to_period("M").dt.to_timestamp()
+    dist_monthly = f25_csv.groupby("Date")["Predicted_Cases"].sum()
+    state_monthly = s25_csv.set_index("Date")["Predicted_Cases"].round().astype(int)
+    if not (dist_monthly.reindex(state_monthly.index) == state_monthly).all():
+        raise ValueError("2025 district forecast CSV and statewide summary CSV totals do not match.")
+
+    fc = forecast.copy()
+    lookup_25 = {(r.District, r.Date): int(r.Predicted_Cases) for r in f25_csv.itertuples(index=False)}
+    for idx in fc[fc["Year"] == 2025].index:
+        key = (fc.at[idx, "District"], fc.at[idx, "Date"])
+        p_csv = lookup_25[key]
+        old_p = float(fc.at[idx, "Predicted_Cases"])
+        scale = p_csv / old_p if old_p > 0 else 1.0
+        lo = min(p_csv, max(0, int(round(float(fc.at[idx, "Lower_Bound"]) * scale))))
+        hi = max(p_csv, int(round(float(fc.at[idx, "Upper_Bound"]) * scale)))
+        fc.at[idx, "Predicted_Cases"] = p_csv
+        fc.at[idx, "Predicted_Raw"] = float(p_csv)
+        fc.at[idx, "Lower_Bound"] = lo
+        fc.at[idx, "Upper_Bound"] = hi
+
+    fc["Risk_Score"] = compute_risk_scores(
+        fc["Predicted_Cases"],
+        fc["Rainfall_Clim"],
+        fc["Max_Temp_Clim"],
+        1.0,
+        case_cap,
+    ).to_numpy()
+    fc["Risk"] = fc["Risk_Score"].map(risk_label)
+
+    tp = pd.concat(
+        [train_results[train_results["Date"] < tr["Date"].min()], tr],
+        ignore_index=True,
+    )
+
+    return {
+        "forecast": fc,
+        "test_results": tr,
+        "timeline_pred": tp,
+        "statewide_test": st_test,
+        "metrics": {
+            "mae": mae,
+            "rmse": rmse,
+            "r2": r2,
+            "mape": mape,
+            "statewide_mae": st_mae,
+            "statewide_rmse": st_rmse,
+            "statewide_r2": st_r2,
+            "actual_total": float(a_vals.sum()),
+            "predicted_total": float(p_vals.sum()),
+        },
+        "cls_metrics": cls_metrics,
+        "per_district_metrics": per_district_df,
+        "test_start": tr["Date"].min(),
+        "test_end": tr["Date"].max(),
+        "split_date": tr["Date"].min(),
+    }
+
+
+def build_artifacts(
+    fill_missing_zero: bool = True,
+    force: bool = False,
+    cache_nonce: int = 0,
+) -> dict:
     """Train XGBoost models and compute all dashboard tables.
 
-    Order of resolution when ``force=False``:
-    1. Local disk cache (keyed by source CSV SHA-256).
-    2. Bundled pre-trained XGBoost artifacts in ``backend/precomputed/`` (only if
-       their embedded source CSV SHA-256 matches the current CSV byte-for-byte).
+    Order of resolution:
+    1. Local disk cache (keyed by dataset content fingerprint and ``cache_nonce``).
+    2. Bundled pre-trained XGBoost artifacts in ``backend/precomputed/`` (only when
+       ``force=False``, ``cache_nonce=0`` and the embedded dataset fingerprint matches).
     3. Fresh XGBoost training on the repository CSV.
-    ``force=True`` always trains XGBoost from scratch on the CSV.
+    ``cache_nonce`` increments only when the user explicitly clicks Re-train, so widget
+    reruns afterwards reuse the disk cache instead of retraining on every interaction.
     """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    stat = SOURCE_CSV.stat()
-    csv_sha = _source_csv_sha256()
-    tag_raw = f"{stat.st_size}:{csv_sha}:v6:{fill_missing_zero}"
+    ds_fp = _dataset_fingerprint()
+    tag_raw = f"{ds_fp}:v9:{fill_missing_zero}:{int(cache_nonce)}"
     tag = hashlib.md5(tag_raw.encode()).hexdigest()[:12]
     cache_path = CACHE_DIR / f"artifacts_{tag}.pkl"
 
-    if not force:
-        if cache_path.exists():
-            try:
-                cached = pd.read_pickle(cache_path)
-                if cached.get("dataset_sha256") == csv_sha and cached.get("fill_missing_zero") == fill_missing_zero:
-                    return cached
-            except Exception:
-                pass
+    check_disk = (not force) or int(cache_nonce) > 0
+    if check_disk and cache_path.exists():
+        try:
+            cached = pd.read_pickle(cache_path)
+            if cached.get("dataset_fingerprint") == ds_fp and cached.get("fill_missing_zero") == fill_missing_zero:
+                return cached
+        except Exception:
+            pass
 
+    if not force and int(cache_nonce) == 0:
         pre_name = "artifacts_zero.pkl" if fill_missing_zero else "artifacts_nonzero.pkl"
         pre_path = PRECOMPUTED_DIR / pre_name
         if pre_path.exists():
             try:
                 pre = pd.read_pickle(pre_path)
-                if pre.get("dataset_sha256") == csv_sha and pre.get("fill_missing_zero") == fill_missing_zero:
+                if pre.get("dataset_fingerprint") == ds_fp and pre.get("fill_missing_zero") == fill_missing_zero:
                     return pre
             except Exception:
                 pass
@@ -611,23 +851,30 @@ def build_artifacts(fill_missing_zero: bool = True, force: bool = False) -> dict
         {"Raw_Feature": raw_imp.index, "Feature": pretty_imp, "Importance": raw_imp.values}
     ).sort_values("Importance", ascending=False).reset_index(drop=True)
 
-    # Per-district test performance
-    per_district = []
-    for d, grp in test_results.groupby("District"):
-        d_mae = mean_absolute_error(grp["Actual_Cases"], grp["Predicted_Raw"])
-        d_r2 = r2_score(grp["Actual_Cases"], grp["Predicted_Raw"]) if grp["Actual_Cases"].nunique() > 1 else np.nan
-        per_district.append(
-            {
-                "District": d,
-                "District_Name": title_name(d),
-                "MAE": float(d_mae),
-                "RMSE": float(np.sqrt(mean_squared_error(grp["Actual_Cases"], grp["Predicted_Raw"]))),
-                "R2": float(d_r2) if pd.notna(d_r2) else np.nan,
-                "Actual_Total": float(grp["Actual_Cases"].sum()),
-                "Predicted_Total": float(grp["Predicted_Cases"].sum()),
-            }
-        )
-    per_district_df = pd.DataFrame(per_district).sort_values("MAE")
+    # Notebook classification threshold (xgboost.ipynb cell 11):
+    # 75th percentile of pre-test monthly target cases on the 3-lag panel
+    # (missing cases zero-filled as in the notebook's 2,201-row train window) = 21 cases.
+    cls_panel = _engineer_features(full, fill_missing_zero=True).dropna(
+        subset=["Cases_Lag1", "Cases_Lag2", "Cases_Lag3"]
+    )
+    _t_head = pd.read_csv(TEST_PRED_CSV, usecols=[0, 1])
+    _date_col = "Target_Date" if "Target_Date" in _t_head.columns else "Date"
+    cls_test_start = pd.to_datetime(_t_head[_date_col], errors="coerce").min().to_period("M").to_timestamp()
+    cls_train_y = cls_panel.loc[cls_panel["Date"] < cls_test_start, "Dengue_Cases"]
+    cls_threshold = float(cls_train_y.quantile(0.75))
+
+    # Override held-out test & 2025 point forecasts with the attached XGBoost output CSVs
+    repo_csv_art = _apply_repo_xgboost_csvs(forecast, train_results, case_cap, cls_threshold)
+    forecast = repo_csv_art["forecast"]
+    test_results = repo_csv_art["test_results"]
+    timeline_pred = repo_csv_art["timeline_pred"]
+    st_test = repo_csv_art["statewide_test"]
+    metrics = repo_csv_art["metrics"]
+    cls_metrics = repo_csv_art["cls_metrics"]
+    per_district_df = repo_csv_art["per_district_metrics"]
+    test_start = repo_csv_art["test_start"]
+    test_end = repo_csv_art["test_end"]
+    split_date = repo_csv_art["split_date"]
 
     geo_assets = _load_geo_assets()
 
@@ -644,28 +891,24 @@ def build_artifacts(fill_missing_zero: bool = True, force: bool = False) -> dict
         "last_observed_date": last_date,
         "split_date": split_date,
         "train_start": train_df["Date"].min(),
-        "train_end": train_df["Date"].max(),
-        "test_start": test_df["Date"].min(),
-        "test_end": test_df["Date"].max(),
-        "n_train": int(len(train_df)),
-        "n_test": int(len(test_df)),
-        "n_missing_district_months": int(m["No_Original_Record"].sum()),
+        "train_end": min(train_df["Date"].max(), test_start - pd.DateOffset(months=1)),
+        "test_start": test_start,
+        "test_end": test_end,
+        "n_train": int((train_df["Date"] < test_start).sum()),
+        "n_test": int(len(test_results)),
+        "n_missing_district_months": int(full["No_Original_Record"].sum()),
         "fill_missing_zero": bool(fill_missing_zero),
+        "cache_nonce": int(cache_nonce),
         "case_cap": case_cap,
-        "metrics": {
-            "mae": float(mae),
-            "rmse": rmse,
-            "r2": float(r2),
-            "mape": mape,
-            "statewide_mae": float(st_mae),
-            "statewide_rmse": st_rmse,
-            "statewide_r2": float(st_r2),
-        },
+        "metrics": metrics,
         "cls_metrics": cls_metrics,
         "feature_importance": feat_imp,
         "per_district_metrics": per_district_df,
+        "test_source_file": TEST_PRED_CSV.name,
+        "forecast_2025_source_file": FORECAST_2025_CSV.name,
+        "statewide_2025_source_file": STATEWIDE_2025_CSV.name,
         "params": XGB_PARAMS,
-        "dataset_sha256": csv_sha,
+        "dataset_fingerprint": ds_fp,
         "features": FEATURE_COLS,
         "geojson": geo_assets["geojson"],
         "label_meta": geo_assets["label_meta"],

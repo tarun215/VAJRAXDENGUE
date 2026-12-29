@@ -1,9 +1,10 @@
 # VAJRAXDENGUE — Karnataka Dengue Surveillance & XGBoost Forecasting Dashboard
 
-Interactive **Streamlit + Plotly + XGBoost** dashboard for Karnataka district-level dengue surveillance, risk scoring, and forecasting.
+Interactive **Streamlit + Plotly + XGBoost** dashboard for Karnataka district-level dengue surveillance (2017 – Aug 2024), district risk levels, and XGBoost prediction of 2025.
 
-- **Dataset-only values:** All case counts, rainfall, temperatures, model predictions, and risk scores come strictly from `ka-dengue-rainfall-temperature-monthly-2017-2024.csv` (plus bundled GeoJSON polygons/centroids used purely as map geometry).
-- **XGBoost-only predictions:** Every forecast and model prediction shown in the dashboard is produced by XGBoost (`count:poisson` + XGBoost quantile range models). No Random Forest or seasonal model predictions are displayed.
+- **Attached-dataset values only:** All observed dengue case counts, district case totals, and risk levels come strictly from the attached daily dataset `ka-dengue-rainfall-merged-sorted-2017-2024.csv` (copied byte-for-byte into this repository from the attached `C:\cs174` folder). Previous monthly case values are **removed**.
+- **XGBoost-only predictions:** Every prediction and forecast shown is XGBoost (`count:poisson` point models + XGBoost `reg:quantileerror` range models). No Random Forest or seasonal model predictions are displayed.
+- **Live public app:** **https://vajraxdengue.streamlit.app**
 
 ---
 
@@ -12,28 +13,33 @@ Interactive **Streamlit + Plotly + XGBoost** dashboard for Karnataka district-le
 ```text
 VAJRAXDENGUE/
 ├── frontend/                              # Streamlit UI layer
-│   ├── .streamlit/
-│   │   └── config.toml                    # Theme (teal/white light theme) & server settings
-│   ├── data/                              # Static map geometry (no external data values)
-│   │   ├── karnataka_districts.geojson     # District polygons (2011 Census outlines)
-│   │   └── district_centroids.json        # District centroid coordinates
+│   ├── .streamlit/config.toml             # Theme (teal/white light theme) & server settings
+│   ├── data/
+│   │   ├── karnataka_districts.geojson     # District polygons (2011 Census outlines — geometry only)
+│   │   ├── district_centroids.json         # District centroid coordinates
+│   │   ├── Actual_vs_Predicted_Dengue_XGBoost.png           # Main figure, plotted 1:1 from attached test CSV
+│   │   └── Actual_vs_Predicted_Dengue_XGBoost_original.png  # Untouched original notebook PNG attachment
 │   ├── app.py                             # Main Streamlit app (3 tabs, filters, District pick)
 │   └── ui_helpers.py                      # Plotly chart builders & HTML KPI/card helpers
 │
-├── backend/                               # Data & XGBoost modelling layer
-│   ├── __init__.py
-│   ├── data_pipeline.py                   # CSV loading, features, XGBoost train/forecast, risk scores, caching
-│   ├── precomputed/                       # Pre-trained XGBoost artifacts (SHA-256 verified against source CSV)
-│   └── cache/                             # Local .pkl model cache (git-ignored, auto-created)
+├── backend/
+│   ├── data_pipeline.py                   # CSV loading, XGBoost models, attached CSV integration, caching
+│   ├── render_test_png.py                 # Renders Actual vs Predicted PNG with exact notebook cell-9 code
+│   └── precomputed/                       # Bundled pre-trained artifacts (content-fingerprint verified)
 │
-├── ka-dengue-rainfall-temperature-monthly-2017-2024.csv   # Source dataset (2017 – Aug 2024)
-├── xgboost.ipynb                          # Original XGBoost notebook (hyperparameter source)
-├── requirements.txt                       # Python dependencies
-├── run_dashboard.bat                      # One-click Windows launcher
+├── ka-dengue-rainfall-merged-sorted-2017-2024.csv       # Attached daily dataset (observed case source)
+├── XGBoost_Test_Predictions.csv                         # Attached held-out test CSV (Date Mar 2023 – Aug 2024)
+├── Karnataka_Dengue_2025_XGBoost_Forecast.csv           # Attached 2025 district-month XGBoost forecast (372 rows)
+├── Karnataka_Dengue_2025_Statewide_Summary.csv          # Attached 2025 statewide monthly XGBoost summary (12 rows)
+├── Actual_vs_Predicted_Dengue_XGBoost.png               # Original attached PNG (untouched)
+│
+├── ka-dengue-rainfall-monthly-2017-2024.csv             # Monthly rainfall covariate ONLY (no cases read)
+├── ka-dengue-rainfall-temperature-monthly-2017-2024.csv # Min_Temp / Max_Temp covariates ONLY (no cases read)
+├── xgboost.ipynb                                        # Source notebook (cell 8 model, cell 9 PNG, cell 11 threshold)
+├── requirements.txt                                     # Pinned Python dependencies
+├── run_dashboard.bat                                    # One-click Windows launcher
 └── README.md
 ```
-
-*(Other notebooks and output folders at the repository root are the project's earlier research artifacts; the dashboard runs its own self-contained XGBoost pipeline in `backend/data_pipeline.py`.)*
 
 ---
 
@@ -43,51 +49,54 @@ VAJRAXDENGUE/
 Double-click **`run_dashboard.bat`** in the repository root.
 
 ### Option 2 — Command line
-From the repository root:
-
 ```bash
 pip install -r requirements.txt
 python -m streamlit run frontend/app.py
 ```
-
-Or from `frontend/` (this also guarantees `frontend/.streamlit/config.toml` is picked up):
-
-```bash
-cd frontend
-python -m streamlit run app.py --server.port 8501
-```
-
 Open **http://localhost:8501** in your browser.
 
-> By default, artifacts load instantly (<0.1s) from `backend/precomputed/` (or `backend/cache/`). If the source CSV changes (verified by SHA-256), it automatically trains XGBoost fresh. Click **Re-train XGBoost from dataset** in the sidebar (or run `python backend/data_pipeline.py`) to train all 4 XGBoost models live from scratch (~5–8s).
+> By default, artifacts load in **~0.1 s** from `backend/precomputed/` (or `backend/cache/`). Integrity is checked with a **content fingerprint** (SHA-256 over parsed pandas tables — invariant to CRLF/LF line-ending changes between Windows and Linux checkouts) covering the attached daily case dataset, the weather-only covariate columns, and the three attached XGBoost CSVs. Click **Re-train XGBoost from dataset** in the sidebar to train live auxiliary models once (subsequent widget interactions reuse the cache via `cache_nonce`).
 
 ### Verify the backend pipeline directly
 ```bash
 python backend/data_pipeline.py
+python backend/render_test_png.py   # regenerate the CSV-matched Actual vs Predicted PNG
 ```
 
 ---
 
 ## Data & model provenance
 
-| Item | Detail |
+| Item | Source / Detail |
 |---|---|
-| Primary dataset | `ka-dengue-rainfall-temperature-monthly-2017-2024.csv` (2,714 observed district-month rows) |
-| Districts | 31 (`VIJAYANAGAR` present from Jan 2023 in the dataset) |
-| Observed coverage | **January 2017 – August 2024** (Jul–Aug 2017 and some district-months not reported) |
-| Forecast coverage | **September 2024 – December 2025** (16 months, recursive) — **including all of 2025** |
-| Prediction model | **XGBoost only** (`objective="count:poisson"`, 700 trees, depth 5, lr 0.03 — same config as `xgboost.ipynb` cell 8) |
-| Features | District, `Month_Sin`/`Month_Cos`, case lags 1–3, lag-1 rainfall, lag-1 min/max temperature |
-| Uncertainty band | XGBoost quantile models (`reg:quantileerror`, α = 0.10 / 0.90), indicative P10–P90 (not a confidence interval) |
-| Validation split | Chronological 80:20 (train Apr 2017 – Feb 2023, test Mar 2023 – Aug 2024) |
-| Risk score | `round(100 * (0.45*cases_scaled + 0.40*rain_scaled + 0.15*temp_scaled))`; High ≥ 60, Medium 35–59, Low < 35 |
-| Map outlines | Bundled GeoJSON (geometry only — no external data values). Vijayanagar is shown as a point marker because it postdates the 2011 boundary set. |
+| **Observed dengue cases (2017 – Aug 2024)** | **`ka-dengue-rainfall-merged-sorted-2017-2024.csv`** (75,794 daily rows; 31 districts). Monthly district cases = **sum of `daily.positive.total`** across all daily report records in that district-month → **2,714 observed district-months, 87,270 total cases**. 138 district-months absent from the daily file are omitted from observed period sums (optional `0` fill only for live auxiliary models). |
+| Rainfall & temperature covariates (weather only) | The attached daily CSV has **no temperature columns** and `Rainfall (MM)` is populated on only 27,968 of 75,794 rows (90 of 92 months missing entirely for Bagalkote and Chamarajanagara). Therefore monthly `Rainfall` comes from `ka-dengue-rainfall-monthly-2017-2024.csv` and `Min_Temp`/`Max_Temp` from `ka-dengue-rainfall-temperature-monthly-2017-2024.csv`. **Only weather columns are read from those two files — zero case values.** |
+| **Held-out Actual vs XGBoost Predicted** | **`XGBoost_Test_Predictions.csv`** (attached CSV, repo root, `Date` column: **Mar 2023 – Aug 2024**, 558 district-months = 31 × 18). `Actual_Cases`, `Predicted_Cases`, and all test metrics / per-district MAE / confusion matrix are computed verbatim from this file. |
+| **2025 XGBoost predicted cases** | **`Karnataka_Dengue_2025_XGBoost_Forecast.csv`** (372 district-months, Jan–Dec 2025), cross-checked month-by-month against **`Karnataka_Dengue_2025_Statewide_Summary.csv`** (all 12 monthly totals match exactly; annual total **8,968**). |
+| Sep–Dec 2024 bridge | Live XGBoost (`count:poisson`) recursive predictions (used only where observations end in Aug 2024) |
+| P10–P90 uncertainty band | Live XGBoost `reg:quantileerror` (α = 0.10 / 0.90) scaled proportionally around the attached CSV 2025 point forecasts (indicative range, not a confidence interval) |
+| Live auxiliary XGBoost | `objective="count:poisson"`, 700 trees, depth 5, lr 0.03 — same config as `xgboost.ipynb` cell 8. Used for feature importance, Sep–Dec 2024 bridge, and quantile band shape. |
+| Risk score | `round(100 * (0.45*cases_scaled + 0.40*rain_scaled + 0.15*temp_scaled))` where `cases_scaled` uses monthly case totals from the attached daily CSV relative to observed district-month P90 (`case_cap` = 59.7). High ≥ 60, Medium 35–59, Low < 35. |
+| Map outlines | Bundled GeoJSON (geometry only — no external data values, no text labels on polygons). Vijayanagar is shown as a point marker because it postdates the 2011 boundary set. |
 
-### Important: no 2025 actuals exist in the dataset
-The repository's monthly records stop in **August 2024**. Therefore **2025 has no observed actuals** in this repo — every 2025 figure is an explicit **XGBoost forecast**. The dashboard compares 2025 XGBoost predictions with:
-- historical observed years (2017–2023 full years, 2024 Jan–Aug observed),
-- 2024 full-year series with an explicit dashed **XGBoost bridge** for Sep–Dec 2024 (toggleable),
-- held-out **Actual vs XGBoost Predicted** test results on Mar 2023 – Aug 2024.
+### Important boundaries & reconciliation notes
+
+1. **2025 has no actuals, and the test CSV is Mar 2023 – Aug 2024.**
+   - Observed records stop in **August 2024**. Every 2025 value on the dashboard is an **XGBoost forecast** from the attached 2025 CSVs, never an observed actual.
+   - `XGBoost_Test_Predictions.csv` covers the **held-out test window Mar 2023 – Aug 2024** (not calendar 2025). This is stated explicitly in the UI banners and captions.
+2. **Observed sums vs test CSV `Actual_Cases` (3 district-months differ slightly).**
+   - Six district-months absent from the daily dataset appear in `XGBoost_Test_Predictions.csv` with `Actual_Cases = 0` (Bengaluru Rural May–Jul 2024; Yadgir May, Jun, Aug 2024) and are used as `0` in held-out test metrics and charts.
+   - Three district-months in **July 2023** have higher sums of raw daily `daily.positive.total` rows than the test CSV `Actual_Cases`:
+     - `BAGALKOTE` 2023-07: daily sum **8** vs test CSV **5**
+     - `RAMANAGARA` 2023-07: daily sum **6** vs test CSV **4**
+     - `SHIVAMOGGA` 2023-07: daily sum **29** vs test CSV **24**
+   - Therefore:
+     - **Observed KPIs, maps, district tables, and risk levels** use the attached daily dataset sums (**2023 = 15,388**; July 2023 statewide = 2,140).
+     - **Held-out test metrics, per-district test error tables, the held-out Actual vs Predicted lines, and the CSV-matched PNG** use `XGBoost_Test_Predictions.csv` `Actual_Cases` verbatim (test sum = **27,538**; July 2023 statewide = **2,130**).
+3. **Actual vs Predicted image (`st.image`).**
+   - Pixel analysis of the attached PNG showed its **blue Actual line matches `XGBoost_Test_Predictions.csv` `Actual_Cases` on all 18 months**, but its **orange Predicted curve was saved from an earlier notebook run** (it matches `xgboast_outputs` predictions to 0.3 px rather than the attached CSV).
+   - So the dashboard's main figure image is rendered with the **exact `xgboost.ipynb` cell-9 code and styling** directly from your attached `XGBoost_Test_Predictions.csv` (saved to `frontend/data/Actual_vs_Predicted_Dengue_XGBoost.png` by `backend/render_test_png.py`; verified to match CSV `Predicted_Cases` to **0.22 px**).
+   - Your **original attached PNG is preserved untouched** at the repository root and displayed inside the dashboard expander **"View original notebook PNG export"** alongside this explanation.
 
 ---
 
@@ -95,48 +104,59 @@ The repository's monthly records stop in **August 2024**. Therefore **2025 has n
 
 1. **District Intelligence**
    - YEAR / PERIOD / MAP LAYER filters (Risk, Cases, Rainfall).
-   - 5 KPI cards with prior-year deltas (total cases, high-risk districts, avg rainfall, avg max temp, next XGBoost forecast month).
-   - **Clean Karnataka choropleth map** with no text/code labels on polygons (hover for details) plus a **separate District pick panel** outside the map.
-     - Pick a district via the **dropdown**, clickable **district chips**, or by **clicking any district polygon/dot on the map** — all three stay in sync.
-     - The picked district is outlined and ringed on the map (without dimming other districts), shows a summary card and monthly profile chart, syncs the Actual vs XGBoost Predicted scope, and highlights its row in the district table.
-   - Cases/rainfall/forecast dual-axis time series, risk summary bar, XGBoost forecast card, seasonality, district burden bars, Actual vs XGBoost Predicted chart, monthly risk alert cards (Sep 2024 – Dec 2025), and searchable/sortable district detail table with CSV download.
-2. **2025 XGBoost vs Actual / Predicted** — 2025 XGBoost forecast curves with P10–P90 band vs selected historical years, observed-to-forecast trajectory, 31 × 12 forecast heatmap, monthly comparison table, CSV downloads.
-3. **XGBoost Model & Validation** — MAE / RMSE / R² / MAPE, Actual vs Predicted scatter, confusion matrix and classification metrics at the training 75th-percentile threshold, feature importance, per-district error charts and CSV downloads.
+   - 5 KPI cards with prior-year deltas, plus a 2025 XGBoost forecast summary card.
+   - **Clean Karnataka choropleth map** with no text/code labels on polygons plus a **separate District pick panel** (dropdown, clickable district chips, and map clicks all stay in sync).
+   - Cases/rainfall/forecast time series, risk summary, 2025 vs selected period burden bars, seasonality, **Actual vs XGBoost Predicted PNG (`st.image`)** + interactive chart (held-out lines from CSV verbatim), monthly risk alert cards, and district detail table.
+2. **2025 XGBoost vs Actual / Predicted** — 2025 XGBoost forecast curves with P10–P90 band vs selected historical actual years, observed-to-forecast trajectory, 31 × 12 forecast heatmap, monthly comparison table, CSV downloads.
+3. **XGBoost Model & Validation** — MAE / RMSE / R² / MAPE, Accuracy / Precision / Recall / F1 from `XGBoost_Test_Predictions.csv`, **Actual vs XGBoost Predicted PNG (`st.image`)**, scatter, confusion matrix at the notebook P75 threshold (21 cases), feature importance, per-district error charts, and downloads of the exact attached CSVs.
 
 ### Sidebar controls
-- **Unreported district-months = 0 cases** (default on, matching `xgbost25.ipynb`): fills the 138 absent district-months in the 31 × 92 grid with 0 cases for lag/training alignment. Historical KPIs and observed totals always use only real observed records.
-- **Re-train XGBoost from dataset**: forces fresh training and rebuilds the disk cache in `backend/cache/`.
+- **Unreported district-months = 0 cases** (default on): controls only live auxiliary XGBoost models (in-sample fit, Sep–Dec 2024 bridge, P10–P90 band, feature importance). Held-out test metrics and 2025 point forecasts always come from the attached CSVs. Historical observed KPIs and totals always sum real records from the attached daily dataset.
+- **Re-train XGBoost from dataset**: runs live XGBoost training once for the auxiliary models and reuses the resulting cache on subsequent UI interactions.
 
 ---
 
-## Reference metrics (verified)
+## Reference numbers (verified from repo files)
 
-**Default observed period 2023**
-- Total cases: **15,378**
-- Bengaluru Urban cases: **8,159**
-- Mean district monthly rainfall: **52.79 mm**
-- Mean max temperature: **33.72°C**
-- 2023 vs 2022: cases **+40.1%**, rainfall **−44.1%**, max temp **+0.54°C**
+**Observed yearly case totals — `ka-dengue-rainfall-merged-sorted-2017-2024.csv`**
+| Year | Cases | Notes |
+|---|---:|---|
+| 2017 | **11,027** | Full year |
+| 2018 | **4,967** | Full year |
+| 2019 | **19,822** | Full year (historical peak) |
+| 2020 | **4,901** | Full year |
+| 2021 | **7,138** | Full year |
+| 2022 | **10,975** | Full year |
+| 2023 | **15,388** | Full year (replaces old 15,378) |
+| 2024 (Jan–Aug) | **13,052** | Observed through Aug 2024 only |
+| **Total observed** | **87,270** | Across 2,714 district-months |
 
-**XGBoost model (chronological test Mar 2023 – Aug 2024, `fill_missing_zero=True`, `n_jobs=2`, `device="cpu"`)**
-- District-month MAE: **31.95**, RMSE: **139.32**, R²: **0.3895**
-- High-burden classification (threshold = train P75, 21 cases): F1 **0.702**, accuracy **0.771**
-- 2025 statewide monthly XGBoost predictions sum to **8,177** cases (peak **985** in Dec 2025).
-- Exact package versions are pinned in `requirements.txt`, and `n_jobs`/`OMP_NUM_THREADS` are fixed to avoid CPU oversubscription. Note: XGBoost tree splits are sensitive to CPU SIMD floating-point rounding, so live retraining on a different OS/CPU architecture (e.g., Linux cloud vs Windows laptop) can differ slightly in split tie-breaks; all values remain 100% XGBoost predictions trained only on the repository CSV.
+**Default observed period 2023 (Observed KPIs, map, risk levels)**
+- Total cases: **15,388**
+- Top 5 districts by 2023 cases: **Bengaluru Urban 8,159** (High risk), **Kalaburagi 695** (High), **Mysuru 687** (High), **Dakshina Kannada 508** (High), **Udupi 464** (High)
+- Mean district monthly rainfall: **52.79 mm**; mean max temperature: **33.72°C**
+- Risk distribution across 31 districts: **5 High**, **12 Medium**, **14 Low**
+
+**Held-out test — `XGBoost_Test_Predictions.csv` (Mar 2023 – Aug 2024, 558 rows)**
+- Totals: `Actual_Cases` sum = **27,538**, `Predicted_Cases` sum = **17,224**
+- District-month MAE: **32.14** (`32.1434`), RMSE: **146.81**, R²: **0.322**, non-zero MAPE: **181.4%**
+- Statewide monthly (18 points): MAE: **717.89** cases/month, RMSE: **1014.70**, R²: **0.192**
+- High-case classification (threshold = pre-test P75 target = **21** cases/month, matching notebook cell 11):
+  - Accuracy: **0.7814**, Precision: **0.7342**, Recall: **0.7468**, F1: **0.7404**
+  - Confusion matrix `[[TN, FP], [FN, TP]]` = `[[262, 63], [59, 174]]`
+
+**2025 XGBoost forecast — `Karnataka_Dengue_2025_XGBoost_Forecast.csv`**
+- Statewide 2025 total: **8,968** cases (identical to the sum of `Karnataka_Dengue_2025_Statewide_Summary.csv`).
+- Monthly statewide totals Jan→Dec: **611, 515, 419, 412, 470, 647, 901, 966, 992, 996, 966, 1073**.
+- Peak month: **December (1,073)**; lowest month: **April (412)**.
 
 ---
 
 ## Live deployment
 
 - **Live public app (Streamlit Community Cloud):** **https://vajraxdengue.streamlit.app**
-  - Free, public (no viewer login required), hosted on Streamlit Community Cloud.
-  - Deployed from `main` with main file `frontend/app.py`; auto-redeploys when `main` is updated (or via **Manage app → Reboot**).
-  - App settings → Sharing: *"This app is public and searchable."*
-- **Instant cold starts via pre-trained XGBoost bundles:**
-  - `backend/precomputed/artifacts_zero.pkl` and `artifacts_nonzero.pkl` contain the exact output of `build_artifacts(force=True)` for the two sidebar modes, plus the source CSV's SHA-256.
-  - On startup the app loads these in ~0.07s instead of training XGBoost on every cold container boot — keeping CPU usage near zero and avoiding free-tier CPU throttling.
-  - Integrity guard: if `ka-dengue-rainfall-temperature-monthly-2017-2024.csv` is modified (SHA-256 mismatch) or missing, the app **automatically trains XGBoost from the CSV**. Clicking **Re-train XGBoost from dataset** in the sidebar also forces live XGBoost training at any time.
-- **Redeploying on your own free Streamlit Cloud account:**
-  1. Fork this repo on GitHub (keep it Public).
-  2. Go to https://share.streamlit.io/ → **Create app** → pick your fork, branch `main`, main file `frontend/app.py`.
-  3. Choose a free subdomain (e.g. `your-name.streamlit.app`) and click **Deploy**.
+  - Free, public (no viewer login required), deployed from `main` with main file `frontend/app.py`.
+- **Instant cold starts via pre-trained bundles:**
+  - `backend/precomputed/artifacts_zero.pkl` and `artifacts_nonzero.pkl` contain `build_artifacts(force=True)` outputs embedding the combined `dataset_fingerprint`.
+  - On startup the app loads these in ~0.1 s instead of retraining XGBoost on every cold container boot.
+  - Integrity guard: if any input CSV changes (content fingerprint mismatch), the app automatically rebuilds with live XGBoost training.

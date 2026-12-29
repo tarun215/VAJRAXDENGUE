@@ -272,9 +272,49 @@ CUSTOM_CSS = """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
-@st.cache_resource(show_spinner="Training XGBoost model from repository dataset…")
+@st.cache_resource(show_spinner="Loading XGBoost models & dataset…")
 def load_artifacts_cached(fill_missing_zero: bool, retrain_counter: int) -> dict:
-    return build_artifacts(fill_missing_zero=fill_missing_zero, force=(retrain_counter > 0))
+    return build_artifacts(fill_missing_zero=fill_missing_zero, force=False, cache_nonce=retrain_counter)
+
+
+PNG_MATCHED_PATH = ROOT_DIR / "frontend" / "data" / "Actual_vs_Predicted_Dengue_XGBoost.png"
+PNG_ORIGINAL_PATH = ROOT_DIR / "frontend" / "data" / "Actual_vs_Predicted_Dengue_XGBoost_original.png"
+
+
+def render_actual_vs_pred_png_block(art: dict, key_prefix: str) -> None:
+    """Show the Actual vs XGBoost Predicted figure matching the attached test CSV,
+    plus the untouched original notebook PNG in an expander."""
+    m = art["metrics"]
+    st.image(
+        str(PNG_MATCHED_PATH),
+        caption=(
+            f"Karnataka Dengue Cases: Actual vs XGBoost Predicted — plotted from {art.get('test_source_file', 'XGBoost_Test_Predictions.csv')} "
+            f"({art['test_start'].strftime('%b %Y')} – {art['test_end'].strftime('%b %Y')}, 18 statewide monthly points). "
+            f"Test CSV totals: Actual = {m['actual_total']:,.0f}, XGBoost Predicted = {m['predicted_total']:,.0f}, "
+            f"district-month MAE = {m['mae']:.2f}."
+        ),
+        width="stretch",
+    )
+    st.download_button(
+        "Download this Actual vs Predicted image (matches CSV)",
+        data=PNG_MATCHED_PATH.read_bytes(),
+        file_name="Actual_vs_Predicted_Dengue_XGBoost.png",
+        mime="image/png",
+        key=f"{key_prefix}_dl_png_matched",
+    )
+    with st.expander("View original notebook PNG export (Actual_vs_Predicted_Dengue_XGBoost.png)", expanded=False):
+        st.image(
+            str(PNG_ORIGINAL_PATH),
+            caption="Original attached notebook export (Actual_vs_Predicted_Dengue_XGBoost.png), unmodified.",
+            width="stretch",
+        )
+        st.caption(
+            "Why the predicted curve differs slightly: the attached PNG was saved in Colab when XGBoost_Test_Predictions.csv "
+            "held an earlier model run's Predicted_Cases (its orange curve matches that run to 0.3 px, and its blue Actual line "
+            "matches the attached CSV on all 18 months). To make sure every number matches your attached dataset, the main image "
+            "above is rendered with the exact notebook cell-9 plotting code from your attached XGBoost_Test_Predictions.csv "
+            "(Actual sum 27,538, Predicted sum 17,224, MAE 32.14)."
+        )
 
 
 # Session defaults
@@ -293,11 +333,10 @@ with st.sidebar:
         "Unreported district-months = 0 cases",
         key="fill_zero",
         help=(
-            "The monthly dataset has 2,714 observed rows out of 2,852 possible "
-            "(31 districts × 92 months). When enabled, the 138 absent district-months "
-            "are treated as zero reported cases (assumption in the repo's XGBoost "
-            "notebook xgbost25.ipynb). When disabled, rows with missing targets or "
-            "missing lag history are excluded from training."
+            "Controls live XGBoost auxiliary models (in-sample fit, Sep-Dec 2024 bridge, "
+            "P10-P90 quantile band, feature importance). Held-out test metrics always come "
+            "verbatim from XGBoost_Test_Predictions.csv and 2025 point forecasts from "
+            "Karnataka_Dengue_2025_XGBoost_Forecast.csv."
         ),
     )
     if st.button("Re-train XGBoost from dataset", type="primary", use_container_width=True):
@@ -307,11 +346,11 @@ with st.sidebar:
     st.divider()
     st.markdown("**Dataset & forecast facts**")
     st.markdown(
-        "- **Source:** `ka-dengue-rainfall-temperature-monthly-2017-2024.csv`\n"
-        "- **Observed coverage:** Jan 2017 – Aug 2024\n"
-        "- **XGBoost forecast:** Sep 2024 – Dec 2025\n"
+        "- **Observed cases:** `ka-dengue-rainfall-merged-sorted-2017-2024.csv` (daily `daily.positive.total` summed per month)\n"
+        "- **Actual vs Predicted (test):** `XGBoost_Test_Predictions.csv`\n"
+        "- **2025 XGB forecast:** `Karnataka_Dengue_2025_XGBoost_Forecast.csv` + `Karnataka_Dengue_2025_Statewide_Summary.csv`\n"
         "- **Model:** XGBoost `count:poisson`\n"
-        "- **External data:** None (values 100% dataset)"
+        "- **External data:** None (100% repository files)"
     )
     st.info(
         "**Note on 2025:** The repository contains observed records only through "
@@ -1008,14 +1047,19 @@ with tab_overview:
                 font=dict(family="Inter, Segoe UI, sans-serif"),
             )
             st.plotly_chart(fig_burden, width="stretch", config={"displayModeBar": False}, key="ov_burden_bar")
+            st.caption(
+                f"2025 XGB bars from `{art.get('forecast_2025_source_file', 'Karnataka_Dengue_2025_XGBoost_Forecast.csv')}` · "
+                f"grey bars from observed monthly sums of `daily.positive.total` in `{art['source_file']}`."
+            )
 
     # Actual vs XGBoost Predicted section on main page
     with st.container(border=True):
         st.markdown('<div class="card-title">Actual vs XGBoost Predicted</div>', unsafe_allow_html=True)
         st.markdown(
-            '<div class="card-sub">Held-out out-of-sample XGBoost predictions on observed months, plus recursive XGBoost forecast into 2025</div>',
+            '<div class="card-sub">Held-out out-of-sample XGBoost predictions on Mar 2023 – Aug 2024 (from XGBoost_Test_Predictions.csv), plus XGBoost forecast into 2025</div>',
             unsafe_allow_html=True,
         )
+        render_actual_vs_pred_png_block(art, "ov_avp_png")
         ac1, ac2 = st.columns([1.3, 1.7])
         with ac1:
             scope_lbl = st.selectbox(
@@ -1051,8 +1095,8 @@ with tab_overview:
         tr_s = tr if ds_code is None else tr[tr["District"] == ds_code]
         if not tr_s.empty:
             if ds_code is None:
-                st_grp = tr_s.groupby("Date")[["Actual_Cases", "Predicted_Raw"]].sum()
-                a_vals, p_vals = st_grp["Actual_Cases"].to_numpy(), st_grp["Predicted_Raw"].to_numpy()
+                st_grp = tr_s.groupby("Date")[["Actual_Cases", "Predicted_Cases"]].sum()
+                a_vals, p_vals = st_grp["Actual_Cases"].to_numpy(), st_grp["Predicted_Cases"].to_numpy()
             else:
                 a_vals, p_vals = tr_s["Actual_Cases"].to_numpy(), tr_s["Predicted_Raw"].to_numpy()
             m_mae = float(np.mean(np.abs(a_vals - p_vals)))
@@ -1065,6 +1109,12 @@ with tab_overview:
             m2.metric("Held-out RMSE", f"{m_rmse:,.1f}")
             m3.metric("Held-out R²", f"{m_r2:.3f}")
             m4.metric("Actual test total", f"{a_vals.sum():,.0f}", delta=f"Pred: {p_vals.sum():,.0f}", delta_color="off")
+        st.caption(
+            f"Held-out test (Mar 2023 – Aug 2024): `{art.get('test_source_file', 'XGBoost_Test_Predictions.csv')}` "
+            f"({len(tr_s):,} district-months, Actual and XGBoost Predicted verbatim from CSV) · "
+            f"2025 predicted: `{art.get('forecast_2025_source_file', 'Karnataka_Dengue_2025_XGBoost_Forecast.csv')}` · "
+            "Sep–Dec 2024 bridge: live XGBoost."
+        )
 
     # Dengue risk alerts by district (forecast cards grid)
     with st.container(border=True):
@@ -1252,9 +1302,10 @@ with tab_overview:
         """
         st.markdown(table_html, unsafe_allow_html=True)
         st.caption(
-            "“XGBoost (same months)” shows XGBoost predictions for the exact same months (model fit/test predictions on historical "
-            "months, recursive XGBoost forecast on forecast months). Districts without original monthly records are omitted from "
-            "observed period totals (shown in count above). Max temperature in the dataset is state-wide gridded per month."
+            f"Observed cases are monthly sums of `daily.positive.total` from `{art['source_file']}`. "
+            "“XGBoost (same months)” shows XGBoost predictions for the exact same months (test CSV predictions on Mar 2023 – Aug 2024, "
+            "train fit on earlier months, forecast CSV on 2025 months). Districts without original monthly records are omitted from "
+            "observed period totals (shown in count above). Max temperature is the monthly weather-table average."
         )
 
 
@@ -1266,9 +1317,10 @@ with tab_2025:
         '<div class="banner-info">'
         '<b>Dataset boundary — 2025 is a pure XGBoost forecast:</b> Observed records in '
         f'<code>{html.escape(art["source_file"])}</code> end on <b>{last_obs_date.strftime("%B %Y")}</b>. '
-        'The repository contains <b>no observed 2025 actual cases</b>. All 2025 values below are produced exclusively by the '
-        '<b>XGBoost (count:poisson)</b> model trained on 2017–2024 data and compared against observed historical years '
-        '(or 2024 with an explicit XGBoost bridge for Sep–Dec).'
+        'The repository contains <b>no observed 2025 actual cases</b>. All 2025 point forecasts below come directly from '
+        f'<code>{html.escape(art.get("forecast_2025_source_file", "Karnataka_Dengue_2025_XGBoost_Forecast.csv"))}</code> '
+        '(cross-checked with <code>Karnataka_Dengue_2025_Statewide_Summary.csv</code>) and are compared against observed historical actuals '
+        '(or 2024 with an XGBoost bridge for Sep–Dec). P10–P90 bands and the Sep–Dec 2024 bridge use live XGBoost quantile/recursive models.'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -1556,12 +1608,12 @@ with tab_2025:
 with tab_model:
     st.markdown(
         '<div class="banner-info">'
-        f'<b>Only XGBoost is used here.</b> Trained from <code>{html.escape(art["source_file"])}</code> '
-        f'with an 80:20 chronological split — training on <b>{art["train_start"].strftime("%b %Y")} – {art["train_end"].strftime("%b %Y")}</b> '
-        f'({art["n_train"]:,} district-months) and testing out-of-sample on '
-        f'<b>{art["test_start"].strftime("%b %Y")} – {art["test_end"].strftime("%b %Y")}</b> ({art["n_test"]:,} district-months). '
-        f'Unreported district-month handling: <b>{"filled as 0 reported cases" if art["fill_missing_zero"] else "excluded from training targets/lags"}</b> '
-        f'({art["n_missing_district_months"]} absent district-months in the 31 × 92 grid).'
+        '<b>Only XGBoost is used here.</b> Held-out Actual vs XGBoost Predicted values and test metrics are loaded verbatim from '
+        f'<code>{html.escape(art.get("test_source_file", "XGBoost_Test_Predictions.csv"))}</code> '
+        f'— <b>{art["n_test"]:,} district-months</b> from <b>{art["test_start"].strftime("%b %Y")} to {art["test_end"].strftime("%b %Y")}</b> '
+        '(<code>Actual_Cases</code> vs XGBoost <code>Predicted_Cases</code>). High-case classification uses the pre-test 75th-percentile '
+        f'target threshold (<b>{cls["threshold"]:.0f}</b> cases, notebook cell 11). Observed district cases and risk levels come from '
+        f'<code>{html.escape(art["source_file"])}</code>.'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -1580,26 +1632,38 @@ with tab_model:
 
     with st.expander("Model configuration, features & downloads", expanded=False):
         st.markdown(
-            "**XGBoost pipeline (from `xgboost.ipynb` 2025 forecast configuration)**\n"
-            "- Objective: `count:poisson` (Poisson count regression — appropriate for dengue case counts)\n"
-            "- Hyperparameters: `n_estimators=700`, `learning_rate=0.03`, `max_depth=5`, `min_child_weight=3`, "
-            "`subsample=0.8`, `colsample_bytree=0.8`, `reg_alpha=0.1`, `reg_lambda=5`, `random_state=42`\n"
-            "- **Features (all from dataset):** `District` (one-hot encoded), `Month_Sin`, `Month_Cos` (seasonal cycle), "
-            "`Cases_Lag1`, `Cases_Lag2`, `Cases_Lag3` (1/2/3-month lagged cases), `Rainfall_Lag1`, `Min_Temp_Lag1`, `Max_Temp_Lag1` (lagged weather)\n"
-            "- **Recursive 2025 forecasting:** For Sep 2024 onward, lagged case inputs use previous XGBoost predictions while weather lags "
-            "use the district's historical calendar-month averages computed from the dataset (no external weather forecasts).\n"
-            "- **Indicative range:** XGBoost `reg:quantileerror` models at α = 0.10 and α = 0.90 trained on the same features."
+            "**XGBoost pipeline & attached CSV outputs**\n"
+            "- **Observed cases (2017 – Aug 2024):** `ka-dengue-rainfall-merged-sorted-2017-2024.csv` — sum of `daily.positive.total` "
+            "per district-month (2,714 district-months, 87,270 cases; 2023 = 15,388). Monthly rainfall and min/max temperature "
+            "covariates come from the monthly weather tables because the attached daily CSV has no temperature columns and partial "
+            "rainfall coverage; no case values are taken from weather tables.\n"
+            f"- **Held-out Actual vs Predicted:** `{art.get('test_source_file', 'XGBoost_Test_Predictions.csv')}` (XGBoost `count:poisson`, "
+            "`Date` Mar 2023 – Aug 2024, 558 district-months; Actual total 27,538, Predicted total 17,224). Note: this is the held-out "
+            "test window ending Aug 2024, **not** 2025 actuals.\n"
+            f"- **2025 point forecasts:** `{art.get('forecast_2025_source_file', 'Karnataka_Dengue_2025_XGBoost_Forecast.csv')}` and "
+            f"`{art.get('statewide_2025_source_file', 'Karnataka_Dengue_2025_Statewide_Summary.csv')}` (statewide sum **8,968** cases).\n"
+            "- **Live XGBoost auxiliary models:** `n_estimators=700`, `learning_rate=0.03`, `max_depth=5`, `min_child_weight=3`, "
+            "`subsample=0.8`, `colsample_bytree=0.8`, `reg_alpha=0.1`, `reg_lambda=5`, `random_state=42` — used for feature importance, "
+            "Sep–Dec 2024 bridge, and `reg:quantileerror` (α = 0.10 / 0.90) P10–P90 bands scaled around the saved 2025 point forecasts."
         )
-        c_dl1, c_dl2 = st.columns(2)
+        c_dl1, c_dl2, c_dl3 = st.columns(3)
         with c_dl1:
             st.download_button(
-                "Download held-out test predictions CSV (558 rows)",
-                data=art["test_results"][["District", "Date", "Actual_Cases", "Predicted_Cases", "Predicted_Raw", "Absolute_Error"]].to_csv(index=False).encode("utf-8"),
-                file_name="XGBoost_Test_Predictions_Dashboard.csv",
+                f"Download exact held-out test CSV ({len(art['test_results'])} rows)",
+                data=(ROOT_DIR / art.get("test_source_file", "XGBoost_Test_Predictions.csv")).read_bytes(),
+                file_name="XGBoost_Test_Predictions.csv",
                 mime="text/csv",
                 key="t3_dl_test",
             )
         with c_dl2:
+            st.download_button(
+                "Download exact 2025 forecast CSV (372 rows)",
+                data=(ROOT_DIR / art.get("forecast_2025_source_file", "Karnataka_Dengue_2025_XGBoost_Forecast.csv")).read_bytes(),
+                file_name="Karnataka_Dengue_2025_XGBoost_Forecast.csv",
+                mime="text/csv",
+                key="t3_dl_fc25_exact",
+            )
+        with c_dl3:
             st.download_button(
                 "Download feature importance CSV",
                 data=art["feature_importance"].to_csv(index=False).encode("utf-8"),
@@ -1607,6 +1671,14 @@ with tab_model:
                 mime="text/csv",
                 key="t3_dl_fi",
             )
+
+    with st.container(border=True):
+        st.markdown('<div class="card-title">Actual vs XGBoost Predicted — figure (statewide monthly totals)</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="card-sub">Same notebook figure style as Actual_vs_Predicted_Dengue_XGBoost.png, plotted from the attached XGBoost_Test_Predictions.csv</div>',
+            unsafe_allow_html=True,
+        )
+        render_actual_vs_pred_png_block(art, "t3_avp_png")
 
     # Scatter + Confusion matrix
     sc_l, sc_r = st.columns([1.15, 1.0], gap="medium")
